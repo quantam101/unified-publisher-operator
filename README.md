@@ -42,18 +42,22 @@ cd publisher && npm ci && npm run dev
 ### 2. PWA (Installable)
 ```bash
 ./tools/build_one_offline_program.sh --zip
-python3 -m http.server 3000 --bind 127.0.0.1 --directory publisher/out
+python3 -m http.server 4173 --bind 127.0.0.1 --directory publisher/out
 ```
-Open http://localhost:3000 online once and let the service worker finish installing
+Open http://localhost:4173 online once and let the service worker finish installing
 before disconnecting. The production worker preloads the app and its PDF export
-files; there is no need to export a PDF online first. The development server does
+files; there is no need to export a PDF online first. The development server on port 3000 does
 not register the offline worker. Serve the **entire** `publisher/out` folder on
 localhost or HTTPS, including the generated `sw.js` and `_next/static`.
 
 To verify locally, run `cd publisher && npx playwright install chromium` once,
-then `npm run test:offline`. The test uses two clean browser sessions and verifies
+then `npm run test:offline`. The test uses clean browser sessions at three entry URLs and verifies
 offline reload, first PDF download, local persistence and Markdown export. Set
 `CHROMIUM_PATH` to use an existing Chromium executable.
+
+If you previously previewed the PWA on port 3000, open that origin’s DevTools →
+Application → Service Workers, unregister the Publisher worker, and close old
+tabs for that origin. Do not clear site data if you want to keep local drafts.
 
 ### 3. Desktop (Tauri)
 ```bash
@@ -170,13 +174,13 @@ const rules: Rule[] = [
 ## PWA Features
 
 - ✅ **Installable** - Add to home screen
-- ✅ **Offline** - Service worker caches all assets
+- ✅ **Offline** - Service worker precaches the production app and PDF assets
 - ✅ **Real icons** - SVG with maskable variant
 - ✅ **Auto-registration** - Client component in layout
 - ✅ **Cache-first** - Fast offline access
 
 **Service Worker Strategy**:
-1. Install: Cache core assets
+1. Install: Cache the versioned production asset manifest
 2. Fetch: Cache-first for static, network fallback
 3. Offline: Serve cached app shell
 
@@ -229,12 +233,8 @@ ls -la apps/tauri/src-tauri/
 ```
 
 ### Test PWA
-```bash
-cd publisher && npm run dev
-# Visit http://localhost:3000
-# Open DevTools > Application > Service Workers
-# Should show sw.js registered
-```
+Use the production preview on port 4173 described above. Open DevTools →
+Application → Service Workers and verify `sw.js` has taken control.
 
 ### Test Tauri
 ```bash

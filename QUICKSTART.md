@@ -104,12 +104,16 @@ Visit: http://localhost:3000
 
 ```bash
 ./tools/build_one_offline_program.sh --zip
-python3 -m http.server 3000 --bind 127.0.0.1 --directory publisher/out
+python3 -m http.server 4173 --bind 127.0.0.1 --directory publisher/out
 ```
 
-Open http://localhost:3000 and let the service worker finish installing while
+Open http://localhost:4173 and let the service worker finish installing while
 online. It caches the production app and PDF files before first offline use.
-The development server does not install the offline worker.
+The development server on port 3000 does not install the offline worker.
+
+If you previously previewed the PWA on port 3000, open that origin’s DevTools →
+Application → Service Workers, unregister the Publisher worker, and close old
+tabs for that origin. Do not clear site data if you want to keep local drafts.
 
 ### Desktop (Tauri)
 ```bash
@@ -231,6 +235,8 @@ cd publisher && npm run dev
 ```
 
 ### Test PWA
+Use the production preview on port 4173, not the development server.
+
 ```bash
 # DevTools → Application → Service Workers
 # Should show: sw.js (activated and running)

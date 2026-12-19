@@ -577,11 +577,14 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   const url = new URL(e.request.url);
-  if (url.origin !== self.location.origin || url.search || !CORE.has(url.pathname)) return;
+  if (url.origin !== self.location.origin) return;
+  const isHomeNavigation = e.request.mode === "navigate" &&
+    (url.pathname === "/" || url.pathname === "/index.html");
+  if (!isHomeNavigation && (url.search || !CORE.has(url.pathname))) return;
 
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
-    return (await c.match(e.request)) || fetch(e.request);
+    return (await c.match(isHomeNavigation ? "/" : e.request)) || fetch(e.request);
   })());
 });
 EOF
@@ -720,10 +723,11 @@ echo "  ✔ PWA (manifest + SW + icons)"
 echo "  ✔ Tauri (desktop + OS-login autostart)"
 echo ""
 echo "Run web:"
-echo "  cd publisher && npm i && npm run dev"
+echo "  cd publisher && npm ci && npm run dev"
 echo ""
 echo "Install PWA:"
-echo "  Browser → Install App"
+echo "  Build with --zip, then serve publisher/out on a separate port:"
+echo "  python3 -m http.server 4173 --bind 127.0.0.1 --directory publisher/out"
 echo ""
 echo "Run desktop:"
 echo "  cargo install tauri-cli"

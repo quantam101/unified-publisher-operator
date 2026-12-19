@@ -34,11 +34,11 @@ let browser;
 try {
   const opts = process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {};
   browser = await chromium.launch(opts);
-  for (const label of ["First fresh session", "Second fresh session"]) {
+  for (const entry of ["/", "/index.html", "/?source=bookmark"]) {
     const context = await browser.newContext({ acceptDownloads: true });
     try {
       const page = await context.newPage();
-      await page.goto(base);
+      await page.goto(base + entry);
       await page.waitForFunction(() => !!navigator.serviceWorker.controller);
       await context.setOffline(true);
       await page.reload();
@@ -62,7 +62,7 @@ try {
         page.getByRole("button", { name: "Export MD", exact: true }).click()
       ]);
       assert.match(await readFile(await markdown.path(), "utf8"), /^# Untitled/);
-      console.log(label + ": offline reload, first PDF export (" + bytes.length + " bytes), local save and Markdown export passed.");
+      console.log(entry + ": offline reload, first PDF export (" + bytes.length + " bytes), local save and Markdown export passed.");
     } finally {
       await context.close();
     }
