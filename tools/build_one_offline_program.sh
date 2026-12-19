@@ -49,8 +49,7 @@ need(){ [[ -d "$1" ]] || fail "Missing directory: $1"; }
 mkdirs(){ mkdir -p "$@"; }
 
 need "$PUBLISHER"
-need "$PUBLISHER/src"
-need "$OPERATOR"
+[[ -f "$PUBLISHER/package.json" ]] || fail "Missing publisher/package.json"
 
 mkdirs \
   "$APP" "$PUBLIC" "$FEATURES" "$DIST" \
@@ -63,7 +62,7 @@ mkdirs \
 ############################################
 if [[ "$DO_DEPS" == "1" ]]; then
   command -v npm >/dev/null 2>&1 || fail "npm not found (required for --deps)"
-  (cd "$PUBLISHER" && npm i idb jspdf html2canvas)
+  if [[ "$DO_ZIP" != "1" ]]; then (cd "$PUBLISHER" && npm ci); fi
 fi
 
 ############################################
@@ -301,6 +300,7 @@ export function PublisherRoot() {
   const [title, setTitle] = useState("Untitled");
   const [body, setBody] = useState("Write here…");
   const [docs, setDocs] = useState<any[]>([]);
+  const [pdfError, setPdfError] = useState("");
   const previewRef = useRef<HTMLDivElement | null>(null);
 
   async function refresh() {
@@ -325,12 +325,18 @@ export function PublisherRoot() {
         <button
           onClick={async () => {
             if (!previewRef.current) return;
-            await exportPdfFromElement(previewRef.current, `${title}.pdf`);
+            setPdfError("");
+            try {
+              await exportPdfFromElement(previewRef.current, `${title}.pdf`);
+            } catch {
+              setPdfError("PDF export failed. Try again after the app finishes setting up offline, or export Markdown.");
+            }
           }}
         >
           Export PDF
         </button>
       </div>
+      {pdfError && <p role="alert">{pdfError}</p>}
 
       <input value={title} onChange={(e) => setTitle(e.target.value)} />
       <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={10} />
@@ -448,7 +454,7 @@ export function LccSidePanel() {
     if (!text) return;
     setInput("");
     setMessages((m) => {
-      const next = [...m, { role: "user", content: text }];
+      const next: LccMsg[] = [...m, { role: "user", content: text }];
       const reply = lccRespond(next, text);
       return [...next, reply];
     });
@@ -547,42 +553,35 @@ cat > "$PUBLIC/maskable-icon.svg" <<'EOF'
 EOF
 
 cat > "$PUBLIC/sw.js" <<'EOF'
-const CACHE = "publisher-offline-v1";
-const CORE = ["/", "/manifest.webmanifest", "/icon.svg", "/maskable-icon.svg", "/changelog.json"];
+// Replaced with a version and exact asset list by the production build.
+const { cacheName: CACHE, files } = /* OFFLINE_MANIFEST */ null;
+const CORE = new Set(files);
 
 self.addEventListener("install", (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    await c.addAll(CORE);
-    self.skipWaiting();
+    await c.addAll(files.map((url) => new Request(url, { cache: "reload" })));
   })());
 });
 
 self.addEventListener("activate", (e) => {
   e.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.map((k) => (k === CACHE ? null : caches.delete(k))));
-    self.clients.claim();
+    await Promise.all(keys.filter((k) =>
+      (k === "publisher-offline-v1" || k.startsWith("publisher-precache-")) && k !== CACHE
+    ).map((k) => caches.delete(k)));
+    await self.clients.claim();
   })());
 });
 
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   const url = new URL(e.request.url);
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin || url.search || !CORE.has(url.pathname)) return;
 
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
-    const cached = await c.match(e.request);
-    if (cached) return cached;
-    try {
-      const fresh = await fetch(e.request);
-      if (fresh && fresh.status === 200) c.put(e.request, fresh.clone()).catch(() => {});
-      return fresh;
-    } catch {
-      if (e.request.mode === "navigate") return (await c.match("/")) || new Response("Offline");
-      throw new Error("Offline");
-    }
+    return (await c.match(e.request)) || fetch(e.request);
   })());
 });
 EOF
@@ -592,7 +591,7 @@ cat > "$PWA_FEAT/RegisterServiceWorker.tsx" <<'EOF'
 import { useEffect } from "react";
 export function RegisterServiceWorker() {
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
   }, []);
   return null;
@@ -654,7 +653,7 @@ cat > "$SRC_TAURI/tauri.conf.json" <<'EOF'
     "beforeDevCommand": "cd ../../publisher && npm run dev -- --port 3000",
     "devUrl": "http://localhost:3000",
     "beforeBuildCommand": "cd ../../publisher && npm run build",
-    "frontendDist": "../../publisher/.next"
+    "frontendDist": "../../../publisher/out"
   },
   "app": {
     "windows": [{ "title": "Publisher • Lifelong Catch & Correct", "width": 1280, "height": 800 }]
@@ -686,10 +685,12 @@ fi
 ############################################
 if [[ "$DO_ZIP" == "1" ]]; then
   command -v npm >/dev/null 2>&1 || fail "npm not found"
-  (cd "$PUBLISHER" && npm i && npm run build)
+  (cd "$PUBLISHER" && npm ci && npm run build)
   mkdir -p "$DIST"
   rm -f "$DIST/publisher_operator_offline.zip"
-  (cd "$ROOT" && zip -r "$DIST/publisher_operator_offline.zip" publisher operator-assistance apps tools -x "**/node_modules/*" "**/.next/cache/*" "**/.git/*")
+  package_paths=(publisher apps tools)
+  if [[ -d "$OPERATOR" ]]; then package_paths+=(operator-assistance); fi
+  (cd "$ROOT" && zip -r "$DIST/publisher_operator_offline.zip" "${package_paths[@]}" -x "**/node_modules/*" "**/.next/*" "**/.git/*")
 fi
 
 ############################################

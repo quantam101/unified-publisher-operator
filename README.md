@@ -10,7 +10,7 @@
 git clone https://github.com/quantam101/unified-publisher-operator.git
 cd unified-publisher-operator
 chmod +x tools/build_one_offline_program.sh
-./tools/build_one_offline_program.sh
+./tools/build_one_offline_program.sh --zip
 ```
 
 **That's it.** Creates:
@@ -35,17 +35,25 @@ chmod +x tools/build_one_offline_program.sh
 
 ### 1. Web (Next.js)
 ```bash
-cd publisher && npm i && npm run dev
+cd publisher && npm ci && npm run dev
 # Visit http://localhost:3000
 ```
 
 ### 2. PWA (Installable)
 ```bash
-cd publisher && npm i && npm run dev
-# Visit http://localhost:3000
-# Click "Install" in browser address bar
-# Works offline after first load
+./tools/build_one_offline_program.sh --zip
+python3 -m http.server 3000 --bind 127.0.0.1 --directory publisher/out
 ```
+Open http://localhost:3000 online once and let the service worker finish installing
+before disconnecting. The production worker preloads the app and its PDF export
+files; there is no need to export a PDF online first. The development server does
+not register the offline worker. Serve the **entire** `publisher/out` folder on
+localhost or HTTPS, including the generated `sw.js` and `_next/static`.
+
+To verify locally, run `cd publisher && npx playwright install chromium` once,
+then `npm run test:offline`. The test uses two clean browser sessions and verifies
+offline reload, first PDF download, local persistence and Markdown export. Set
+`CHROMIUM_PATH` to use an existing Chromium executable.
 
 ### 3. Desktop (Tauri)
 ```bash

@@ -25,8 +25,8 @@ chmod +x tools/build_one_offline_program.sh
 
 ### Required
 - Bash shell
-- `publisher/` directory with Next.js app
-- `operator-assistance/` directory (optional but supported)
+- The checked-in Publisher config; the script generates its Next.js source
+- `operator-assistance/` is optional
 
 ### For Development
 - Node.js + npm
@@ -76,8 +76,8 @@ Adds development tooling:
 Builds everything and creates `dist/publisher_operator_offline.zip`.
 
 **Includes**:
-- npm install
-- npm run build
+- Locked dependencies via `npm ci`
+- Static production build with the offline cache manifest
 - ZIP packaging
 
 ### 4. Everything
@@ -101,19 +101,15 @@ npm run dev
 Visit: http://localhost:3000
 
 ### PWA (Installable)
+
 ```bash
-cd publisher
-npm install
-npm run dev
+./tools/build_one_offline_program.sh --zip
+python3 -m http.server 3000 --bind 127.0.0.1 --directory publisher/out
 ```
 
-1. Visit http://localhost:3000
-2. Click "Install" in browser address bar
-3. App now works offline
-
-**Verify**: 
-- Open DevTools → Application → Service Workers
-- Should show `sw.js` registered
+Open http://localhost:3000 and let the service worker finish installing while
+online. It caches the production app and PDF files before first offline use.
+The development server does not install the offline worker.
 
 ### Desktop (Tauri)
 ```bash
@@ -260,7 +256,7 @@ chmod +x tools/build_one_offline_program.sh
 
 ### Missing directories
 ```bash
-mkdir -p publisher operator-assistance
+git status --short  # Check that the tracked publisher/package.json is present
 ```
 
 ### npm command not found
@@ -302,7 +298,7 @@ cd apps/tauri && npm run build
 ```bash
 cd publisher
 npm run build
-# Deploy .next/ to static hosting
+# Serve or deploy the entire out/ directory on localhost or HTTPS
 ```
 
 ---
