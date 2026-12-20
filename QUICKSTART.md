@@ -25,8 +25,8 @@ chmod +x tools/build_one_offline_program.sh
 
 ### Required
 - Bash shell
-- `publisher/` directory with Next.js app
-- `operator-assistance/` directory (optional but supported)
+- The checked-in Publisher config; the script generates its Next.js source
+- `operator-assistance/` is optional
 
 ### For Development
 - Node.js + npm
@@ -76,8 +76,8 @@ Adds development tooling:
 Builds everything and creates `dist/publisher_operator_offline.zip`.
 
 **Includes**:
-- npm install
-- npm run build
+- Locked dependencies via `npm ci`
+- Static production build with the offline cache manifest
 - ZIP packaging
 
 ### 4. Everything
@@ -101,19 +101,19 @@ npm run dev
 Visit: http://localhost:3000
 
 ### PWA (Installable)
+
 ```bash
-cd publisher
-npm install
-npm run dev
+./tools/build_one_offline_program.sh --zip
+python3 -m http.server 4173 --bind 127.0.0.1 --directory publisher/out
 ```
 
-1. Visit http://localhost:3000
-2. Click "Install" in browser address bar
-3. App now works offline
+Open http://localhost:4173 and let the service worker finish installing while
+online. It caches the production app and PDF files before first offline use.
+The development server on port 3000 does not install the offline worker.
 
-**Verify**: 
-- Open DevTools → Application → Service Workers
-- Should show `sw.js` registered
+If you previously previewed the PWA on port 3000, open that origin’s DevTools →
+Application → Service Workers, unregister the Publisher worker, and close old
+tabs for that origin. Do not clear site data if you want to keep local drafts.
 
 ### Desktop (Tauri)
 ```bash
@@ -235,6 +235,8 @@ cd publisher && npm run dev
 ```
 
 ### Test PWA
+Use the production preview on port 4173, not the development server.
+
 ```bash
 # DevTools → Application → Service Workers
 # Should show: sw.js (activated and running)
@@ -260,7 +262,7 @@ chmod +x tools/build_one_offline_program.sh
 
 ### Missing directories
 ```bash
-mkdir -p publisher operator-assistance
+git status --short  # Check that the tracked publisher/package.json is present
 ```
 
 ### npm command not found
@@ -302,7 +304,7 @@ cd apps/tauri && npm run build
 ```bash
 cd publisher
 npm run build
-# Deploy .next/ to static hosting
+# Serve or deploy the entire out/ directory on localhost or HTTPS
 ```
 
 ---
