@@ -10,7 +10,7 @@
 git clone https://github.com/quantam101/unified-publisher-operator.git
 cd unified-publisher-operator
 chmod +x tools/build_one_offline_program.sh
-./tools/build_one_offline_program.sh
+./tools/build_one_offline_program.sh --zip
 ```
 
 **That's it.** Creates:
@@ -35,17 +35,29 @@ chmod +x tools/build_one_offline_program.sh
 
 ### 1. Web (Next.js)
 ```bash
-cd publisher && npm i && npm run dev
+cd publisher && npm ci && npm run dev
 # Visit http://localhost:3000
 ```
 
 ### 2. PWA (Installable)
 ```bash
-cd publisher && npm i && npm run dev
-# Visit http://localhost:3000
-# Click "Install" in browser address bar
-# Works offline after first load
+./tools/build_one_offline_program.sh --zip
+python3 -m http.server 4173 --bind 127.0.0.1 --directory publisher/out
 ```
+Open http://localhost:4173 online once and let the service worker finish installing
+before disconnecting. The production worker preloads the app and its PDF export
+files; there is no need to export a PDF online first. The development server on port 3000 does
+not register the offline worker. Serve the **entire** `publisher/out` folder on
+localhost or HTTPS, including the generated `sw.js` and `_next/static`.
+
+To verify locally, run `cd publisher && npx playwright install chromium` once,
+then `npm run test:offline`. Install Poppler utilities (`pdftotext`, `pdfinfo`, `pdffonts`) for the independent PDF checks. The test uses fresh browser sessions at three entry URLs and desktop/mobile widths, verifies first-use offline exports of 1-, 6-, and 30-page books and wrapped paragraphs, exact Unicode text extraction, page bounds and numbering, local save and Markdown export. Set `CHROMIUM_PATH` to use an existing Chromium executable.
+
+**Book-quality PDF:** Export PDF creates selectable, searchable text with 12-point body typography, A4 pages, 48-point side margins, Already Here LLC headers, website footer and page totals. No canvas screenshots or online font requests. The bundled AH Book Sans font is a renamed subset of Noto Sans under SIL OFL 1.1 (license: `tools/publisher-book/FONT-LICENSE.txt`). It supports the included Latin, Greek, Cyrillic and common punctuation/currency characters; unsupported characters are reported rather than silently lost. Up to 250,000 characters and a 500-character title; Markdown remains available for larger or unsupported manuscripts. Plain-text formatting and line breaks, not full semantic book typesetting. Actual-text extraction follows [W3C PDF7](https://www.w3.org/WAI/WCAG22/Techniques/pdf/PDF7); this does not claim tagged PDF, PDF/UA or comprehensive accessibility conformance.
+
+If you previously previewed the PWA on port 3000, open that origin’s DevTools →
+Application → Service Workers, unregister the Publisher worker, and close old
+tabs for that origin. Do not clear site data if you want to keep local drafts.
 
 ### 3. Desktop (Tauri)
 ```bash
@@ -162,13 +174,13 @@ const rules: Rule[] = [
 ## PWA Features
 
 - ✅ **Installable** - Add to home screen
-- ✅ **Offline** - Service worker caches all assets
+- ✅ **Offline** - Service worker precaches the production app and PDF assets
 - ✅ **Real icons** - SVG with maskable variant
 - ✅ **Auto-registration** - Client component in layout
 - ✅ **Cache-first** - Fast offline access
 
 **Service Worker Strategy**:
-1. Install: Cache core assets
+1. Install: Cache the versioned production asset manifest
 2. Fetch: Cache-first for static, network fallback
 3. Offline: Serve cached app shell
 
@@ -221,12 +233,8 @@ ls -la apps/tauri/src-tauri/
 ```
 
 ### Test PWA
-```bash
-cd publisher && npm run dev
-# Visit http://localhost:3000
-# Open DevTools > Application > Service Workers
-# Should show sw.js registered
-```
+Use the production preview on port 4173 described above. Open DevTools →
+Application → Service Workers and verify `sw.js` has taken control.
 
 ### Test Tauri
 ```bash

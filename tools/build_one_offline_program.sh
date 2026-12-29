@@ -49,8 +49,7 @@ need(){ [[ -d "$1" ]] || fail "Missing directory: $1"; }
 mkdirs(){ mkdir -p "$@"; }
 
 need "$PUBLISHER"
-need "$PUBLISHER/src"
-need "$OPERATOR"
+[[ -f "$PUBLISHER/package.json" ]] || fail "Missing publisher/package.json"
 
 mkdirs \
   "$APP" "$PUBLIC" "$FEATURES" "$DIST" \
@@ -63,7 +62,7 @@ mkdirs \
 ############################################
 if [[ "$DO_DEPS" == "1" ]]; then
   command -v npm >/dev/null 2>&1 || fail "npm not found (required for --deps)"
-  (cd "$PUBLISHER" && npm i idb jspdf html2canvas)
+  if [[ "$DO_ZIP" != "1" ]]; then (cd "$PUBLISHER" && npm ci); fi
 fi
 
 ############################################
@@ -268,40 +267,28 @@ function safe(s: string) {
   return (s || "export").trim().replace(/[^\w\-]+/g, "_").slice(0, 80);
 }
 
-export async function exportPdfFromElement(el: HTMLElement, filename: string) {
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
-    import("html2canvas"),
-    import("jspdf"),
-  ]);
 
-  const canvas = await html2canvas(el, { scale: 2 });
-  const img = canvas.toDataURL("image/png");
-
-  const pdf = new jsPDF({ unit: "pt", format: "a4" });
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
-
-  const ratio = Math.min(pageW / canvas.width, pageH / canvas.height);
-  const w = canvas.width * ratio;
-  const h = canvas.height * ratio;
-
-  pdf.addImage(img, "PNG", (pageW - w) / 2, 24, w, h);
-  pdf.save(filename);
-}
 EOF
+
+# The maintained, font-licensed PDF implementation is copied into the generated shell.
+cp "$ROOT/tools/publisher-book/book-pdf.ts" "$PUB_FEAT/ui/book-pdf.ts"
+cp "$ROOT/tools/publisher-book/book-font.ts" "$PUB_FEAT/ui/book-font.ts"
+cp "$ROOT/tools/publisher-book/FONT-LICENSE.txt" "$PUBLIC/book-font-license.txt"
 
 cat > "$PUB_FEAT/ui/PublisherRoot.tsx" <<'EOF'
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { listDocs, upsertDoc } from "./localDb";
-import { exportMarkdown, exportPdfFromElement } from "./exporters";
+import { exportMarkdown } from "./exporters";
+import { exportBookPdf } from "./book-pdf";
 
 export function PublisherRoot() {
   const [title, setTitle] = useState("Untitled");
   const [body, setBody] = useState("Write here…");
   const [docs, setDocs] = useState<any[]>([]);
-  const previewRef = useRef<HTMLDivElement | null>(null);
+  const [pdfError, setPdfError] = useState("");
+  const [exporting, setExporting] = useState(false);
 
   async function refresh() {
     const all = await listDocs();
@@ -323,19 +310,30 @@ export function PublisherRoot() {
         <button onClick={save}>Save Local</button>
         <button onClick={() => exportMarkdown(title, body)}>Export MD</button>
         <button
+          disabled={exporting}
+          aria-busy={exporting}
           onClick={async () => {
-            if (!previewRef.current) return;
-            await exportPdfFromElement(previewRef.current, `${title}.pdf`);
+            if (exporting) return;
+            setPdfError("");
+            setExporting(true);
+            try {
+              await exportBookPdf(title, body);
+            } catch (error) {
+              setPdfError(error instanceof Error ? error.message : "PDF export failed. Export Markdown to preserve the document.");
+            } finally {
+              setExporting(false);
+            }
           }}
         >
           Export PDF
         </button>
       </div>
+      {pdfError && <p role="alert">{pdfError}</p>}
 
-      <input value={title} onChange={(e) => setTitle(e.target.value)} />
-      <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={10} />
+      <input aria-label="Book title" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <textarea aria-label="Book manuscript" value={body} onChange={(e) => setBody(e.target.value)} rows={10} />
 
-      <div ref={previewRef} style={{ border: "1px solid rgba(255,255,255,0.12)", borderRadius: 14, padding: 12 }}>
+      <div style={{ border: "1px solid rgba(255,255,255,0.12)", borderRadius: 14, padding: 12 }}>
         <div style={{ fontWeight: 900, marginBottom: 8 }}>{title}</div>
         <div style={{ whiteSpace: "pre-wrap", opacity: 0.9 }}>{body}</div>
       </div>
@@ -423,7 +421,7 @@ export function lccRespond(_: LccMsg[], input: string): LccMsg {
   const t = (input || "").toLowerCase();
   if (t.includes("checklist")) return { role: "assistant", content: "Checklist: lint → build → export → test → zip" };
   if (t.includes("security")) return { role: "assistant", content: "Security: no network, no secrets, local-only persistence, dependency review." };
-  if (t.includes("export")) return { role: "assistant", content: "Exports: MD is text; PDF uses client render capture (no server)." };
+  if (t.includes("export")) return { role: "assistant", content: "Exports: MD is text; PDF uses client-side searchable text (no server)." };
   return { role: "assistant", content: "LCC active (offline). Try: checklist | security | export" };
 }
 EOF
@@ -448,7 +446,7 @@ export function LccSidePanel() {
     if (!text) return;
     setInput("");
     setMessages((m) => {
-      const next = [...m, { role: "user", content: text }];
+      const next: LccMsg[] = [...m, { role: "user", content: text }];
       const reply = lccRespond(next, text);
       return [...next, reply];
     });
@@ -547,22 +545,24 @@ cat > "$PUBLIC/maskable-icon.svg" <<'EOF'
 EOF
 
 cat > "$PUBLIC/sw.js" <<'EOF'
-const CACHE = "publisher-offline-v1";
-const CORE = ["/", "/manifest.webmanifest", "/icon.svg", "/maskable-icon.svg", "/changelog.json"];
+// Replaced with a version and exact asset list by the production build.
+const { cacheName: CACHE, files } = /* OFFLINE_MANIFEST */ null;
+const CORE = new Set(files);
 
 self.addEventListener("install", (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    await c.addAll(CORE);
-    self.skipWaiting();
+    await c.addAll(files.map((url) => new Request(url, { cache: "reload" })));
   })());
 });
 
 self.addEventListener("activate", (e) => {
   e.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.map((k) => (k === CACHE ? null : caches.delete(k))));
-    self.clients.claim();
+    await Promise.all(keys.filter((k) =>
+      (k === "publisher-offline-v1" || k.startsWith("publisher-precache-")) && k !== CACHE
+    ).map((k) => caches.delete(k)));
+    await self.clients.claim();
   })());
 });
 
@@ -570,19 +570,13 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   const url = new URL(e.request.url);
   if (url.origin !== self.location.origin) return;
+  const isHomeNavigation = e.request.mode === "navigate" &&
+    (url.pathname === "/" || url.pathname === "/index.html");
+  if (!isHomeNavigation && (url.search || !CORE.has(url.pathname))) return;
 
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
-    const cached = await c.match(e.request);
-    if (cached) return cached;
-    try {
-      const fresh = await fetch(e.request);
-      if (fresh && fresh.status === 200) c.put(e.request, fresh.clone()).catch(() => {});
-      return fresh;
-    } catch {
-      if (e.request.mode === "navigate") return (await c.match("/")) || new Response("Offline");
-      throw new Error("Offline");
-    }
+    return (await c.match(isHomeNavigation ? "/" : e.request)) || fetch(e.request);
   })());
 });
 EOF
@@ -592,7 +586,7 @@ cat > "$PWA_FEAT/RegisterServiceWorker.tsx" <<'EOF'
 import { useEffect } from "react";
 export function RegisterServiceWorker() {
   useEffect(() => {
-    if (!("serviceWorker" in navigator)) return;
+    if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) return;
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
   }, []);
   return null;
@@ -654,7 +648,7 @@ cat > "$SRC_TAURI/tauri.conf.json" <<'EOF'
     "beforeDevCommand": "cd ../../publisher && npm run dev -- --port 3000",
     "devUrl": "http://localhost:3000",
     "beforeBuildCommand": "cd ../../publisher && npm run build",
-    "frontendDist": "../../publisher/.next"
+    "frontendDist": "../../../publisher/out"
   },
   "app": {
     "windows": [{ "title": "Publisher • Lifelong Catch & Correct", "width": 1280, "height": 800 }]
@@ -686,10 +680,12 @@ fi
 ############################################
 if [[ "$DO_ZIP" == "1" ]]; then
   command -v npm >/dev/null 2>&1 || fail "npm not found"
-  (cd "$PUBLISHER" && npm i && npm run build)
+  (cd "$PUBLISHER" && npm ci && npm run build)
   mkdir -p "$DIST"
   rm -f "$DIST/publisher_operator_offline.zip"
-  (cd "$ROOT" && zip -r "$DIST/publisher_operator_offline.zip" publisher operator-assistance apps tools -x "**/node_modules/*" "**/.next/cache/*" "**/.git/*")
+  package_paths=(publisher apps tools)
+  if [[ -d "$OPERATOR" ]]; then package_paths+=(operator-assistance); fi
+  (cd "$ROOT" && zip -r "$DIST/publisher_operator_offline.zip" "${package_paths[@]}" -x "**/node_modules/*" "**/.next/*" "**/.git/*")
 fi
 
 ############################################
@@ -700,6 +696,8 @@ req() { [[ -e "$1" ]] || fail "Missing: $1"; }
 req "$PUB_FEAT/ui/localDb.ts"
 req "$OP_FEAT/ui/workflowDsl.ts"
 req "$PUB_FEAT/ui/exporters.ts"
+req "$PUB_FEAT/ui/book-pdf.ts"
+req "$PUB_FEAT/ui/book-font.ts"
 req "$PUBLIC/manifest.webmanifest"
 req "$PUBLIC/sw.js"
 req "$SRC_TAURI/src/main.rs"
@@ -719,10 +717,11 @@ echo "  ✔ PWA (manifest + SW + icons)"
 echo "  ✔ Tauri (desktop + OS-login autostart)"
 echo ""
 echo "Run web:"
-echo "  cd publisher && npm i && npm run dev"
+echo "  cd publisher && npm ci && npm run dev"
 echo ""
 echo "Install PWA:"
-echo "  Browser → Install App"
+echo "  Build with --zip, then serve publisher/out on a separate port:"
+echo "  python3 -m http.server 4173 --bind 127.0.0.1 --directory publisher/out"
 echo ""
 echo "Run desktop:"
 echo "  cargo install tauri-cli"
