@@ -51,9 +51,9 @@ not register the offline worker. Serve the **entire** `publisher/out` folder on
 localhost or HTTPS, including the generated `sw.js` and `_next/static`.
 
 To verify locally, run `cd publisher && npx playwright install chromium` once,
-then `npm run test:offline`. The test uses clean browser sessions at three entry URLs and verifies
-offline reload, first PDF download, local persistence and Markdown export. Set
-`CHROMIUM_PATH` to use an existing Chromium executable.
+then `npm run test:offline`. Install Poppler utilities (`pdftotext`, `pdfinfo`, `pdffonts`) for the independent PDF checks. The test uses fresh browser sessions at three entry URLs and desktop/mobile widths, verifies first-use offline exports of 1-, 6-, and 30-page books and wrapped paragraphs, exact Unicode text extraction, page bounds and numbering, local save and Markdown export. Set `CHROMIUM_PATH` to use an existing Chromium executable.
+
+**Book-quality PDF:** Export PDF creates selectable, searchable text with 12-point body typography, A4 pages, 48-point side margins, Already Here LLC headers, website footer and page totals. No canvas screenshots or online font requests. The bundled AH Book Sans font is a renamed subset of Noto Sans under SIL OFL 1.1 (license: `tools/publisher-book/FONT-LICENSE.txt`). It supports the included Latin, Greek, Cyrillic and common punctuation/currency characters; unsupported characters are reported rather than silently lost. Up to 250,000 characters and a 500-character title; Markdown remains available for larger or unsupported manuscripts. Plain-text formatting and line breaks, not full semantic book typesetting. Actual-text extraction follows [W3C PDF7](https://www.w3.org/WAI/WCAG22/Techniques/pdf/PDF7); this does not claim tagged PDF, PDF/UA or comprehensive accessibility conformance.
 
 If you previously previewed the PWA on port 3000, open that origin’s DevTools →
 Application → Service Workers, unregister the Publisher worker, and close old

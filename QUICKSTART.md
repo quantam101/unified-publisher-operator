@@ -332,3 +332,7 @@ This platform follows **offline-first principles**:
 ---
 
 **Zero network dependency. Complete privacy. Single offline program.**
+
+## Searchable book PDF export
+
+Export PDF is a text-based paginated A4 book with company branding and page numbers. First-use works offline after the production service worker installs. Install Poppler utilities and run `cd publisher && npm run test:offline` for content extraction, geometry, and offline regression tests. Unsupported font characters are rejected explicitly; Markdown preserves the original manuscript. See README for limits, font license and accessibility scope.

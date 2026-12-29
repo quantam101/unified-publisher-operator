@@ -267,41 +267,28 @@ function safe(s: string) {
   return (s || "export").trim().replace(/[^\w\-]+/g, "_").slice(0, 80);
 }
 
-export async function exportPdfFromElement(el: HTMLElement, filename: string) {
-  const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
-    import("html2canvas"),
-    import("jspdf"),
-  ]);
 
-  const canvas = await html2canvas(el, { scale: 2 });
-  const img = canvas.toDataURL("image/png");
-
-  const pdf = new jsPDF({ unit: "pt", format: "a4" });
-  const pageW = pdf.internal.pageSize.getWidth();
-  const pageH = pdf.internal.pageSize.getHeight();
-
-  const ratio = Math.min(pageW / canvas.width, pageH / canvas.height);
-  const w = canvas.width * ratio;
-  const h = canvas.height * ratio;
-
-  pdf.addImage(img, "PNG", (pageW - w) / 2, 24, w, h);
-  pdf.save(filename);
-}
 EOF
+
+# The maintained, font-licensed PDF implementation is copied into the generated shell.
+cp "$ROOT/tools/publisher-book/book-pdf.ts" "$PUB_FEAT/ui/book-pdf.ts"
+cp "$ROOT/tools/publisher-book/book-font.ts" "$PUB_FEAT/ui/book-font.ts"
+cp "$ROOT/tools/publisher-book/FONT-LICENSE.txt" "$PUBLIC/book-font-license.txt"
 
 cat > "$PUB_FEAT/ui/PublisherRoot.tsx" <<'EOF'
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { listDocs, upsertDoc } from "./localDb";
-import { exportMarkdown, exportPdfFromElement } from "./exporters";
+import { exportMarkdown } from "./exporters";
+import { exportBookPdf } from "./book-pdf";
 
 export function PublisherRoot() {
   const [title, setTitle] = useState("Untitled");
   const [body, setBody] = useState("Write here…");
   const [docs, setDocs] = useState<any[]>([]);
   const [pdfError, setPdfError] = useState("");
-  const previewRef = useRef<HTMLDivElement | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   async function refresh() {
     const all = await listDocs();
@@ -323,13 +310,18 @@ export function PublisherRoot() {
         <button onClick={save}>Save Local</button>
         <button onClick={() => exportMarkdown(title, body)}>Export MD</button>
         <button
+          disabled={exporting}
+          aria-busy={exporting}
           onClick={async () => {
-            if (!previewRef.current) return;
+            if (exporting) return;
             setPdfError("");
+            setExporting(true);
             try {
-              await exportPdfFromElement(previewRef.current, `${title}.pdf`);
-            } catch {
-              setPdfError("PDF export failed. Try again after the app finishes setting up offline, or export Markdown.");
+              await exportBookPdf(title, body);
+            } catch (error) {
+              setPdfError(error instanceof Error ? error.message : "PDF export failed. Export Markdown to preserve the document.");
+            } finally {
+              setExporting(false);
             }
           }}
         >
@@ -338,10 +330,10 @@ export function PublisherRoot() {
       </div>
       {pdfError && <p role="alert">{pdfError}</p>}
 
-      <input value={title} onChange={(e) => setTitle(e.target.value)} />
-      <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={10} />
+      <input aria-label="Book title" value={title} onChange={(e) => setTitle(e.target.value)} />
+      <textarea aria-label="Book manuscript" value={body} onChange={(e) => setBody(e.target.value)} rows={10} />
 
-      <div ref={previewRef} style={{ border: "1px solid rgba(255,255,255,0.12)", borderRadius: 14, padding: 12 }}>
+      <div style={{ border: "1px solid rgba(255,255,255,0.12)", borderRadius: 14, padding: 12 }}>
         <div style={{ fontWeight: 900, marginBottom: 8 }}>{title}</div>
         <div style={{ whiteSpace: "pre-wrap", opacity: 0.9 }}>{body}</div>
       </div>
@@ -429,7 +421,7 @@ export function lccRespond(_: LccMsg[], input: string): LccMsg {
   const t = (input || "").toLowerCase();
   if (t.includes("checklist")) return { role: "assistant", content: "Checklist: lint → build → export → test → zip" };
   if (t.includes("security")) return { role: "assistant", content: "Security: no network, no secrets, local-only persistence, dependency review." };
-  if (t.includes("export")) return { role: "assistant", content: "Exports: MD is text; PDF uses client render capture (no server)." };
+  if (t.includes("export")) return { role: "assistant", content: "Exports: MD is text; PDF uses client-side searchable text (no server)." };
   return { role: "assistant", content: "LCC active (offline). Try: checklist | security | export" };
 }
 EOF
@@ -704,6 +696,8 @@ req() { [[ -e "$1" ]] || fail "Missing: $1"; }
 req "$PUB_FEAT/ui/localDb.ts"
 req "$OP_FEAT/ui/workflowDsl.ts"
 req "$PUB_FEAT/ui/exporters.ts"
+req "$PUB_FEAT/ui/book-pdf.ts"
+req "$PUB_FEAT/ui/book-font.ts"
 req "$PUBLIC/manifest.webmanifest"
 req "$PUBLIC/sw.js"
 req "$SRC_TAURI/src/main.rs"

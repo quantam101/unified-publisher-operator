@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
 const out = fileURLToPath(new URL("../publisher/out/", import.meta.url));
-const core = ["/", "/manifest.webmanifest", "/icon.svg", "/maskable-icon.svg", "/changelog.json"];
+const core = ["/", "/manifest.webmanifest", "/icon.svg", "/maskable-icon.svg", "/changelog.json", "/book-font-license.txt"];
 
 async function assets(relative) {
   const entries = await readdir(join(out, relative), { withFileTypes: true });
