@@ -318,3 +318,7 @@ MIT License
 ---
 
 **Zero network dependency. Complete privacy. Single offline program.**
+
+## On-demand multilingual publishing
+
+See [the translation and cultural-localization workflow](tools/localization/README.md) for source-versioned requests, complete-segment validation, artwork-preserving PDF rendering, native/editorial review and release evidence. No remote translation or automatic publication is silently triggered.
