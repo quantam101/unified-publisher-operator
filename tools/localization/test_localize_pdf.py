@@ -23,6 +23,12 @@ class LocalizationTests(unittest.TestCase):
         self.assertEqual(extract(self.source),self.manifest)
         q=format_request(self.manifest,'fr-CA','families','Canada')
         self.assertEqual(len(q['segments']),2); self.assertEqual(q['locale'],'fr-CA')
+    def test_no_selectable_text_rejected(self):
+        scan=self.root/"no-text.pdf"
+        with fitz.open() as doc:
+            doc.new_page().draw_rect(fitz.Rect(20,20,120,150));doc.save(scan)
+        with self.assertRaisesRegex(ValueError,"no selectable text"):
+            extract(scan)
     def test_complete(self):self.assertEqual(validate(self.manifest,self.edition),[])
     def test_missing(self):
         e=copy.deepcopy(self.edition);e['translations'].pop();self.assertTrue(validate(self.manifest,e))
