@@ -22,6 +22,7 @@ def extract(path):
                         if not span["text"].strip(): continue
                         out.append({"id":f"p{pi+1:04d}-s{len(out)+1:05d}","page":pi+1,
                             **{k:span[k] for k in ("text","bbox","origin","font","size","color")}})
+        if not out: raise ValueError("source contains no selectable text; OCR and editorial review are required")
         return {"schema":1,"source_sha256":sha(path),"source_name":Path(path).name,"page_count":len(doc),"segments":out}
 
 def normalized_digits(t):
