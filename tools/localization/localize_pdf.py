@@ -71,7 +71,12 @@ def validate(source, edition):
                     errors.append(f"{ident}: numeric references changed")
             except ValueError as exc:
                 errors.append(f"{ident}: {exc}")
-        if re.search(r"\b(?:TODO|TRANSLATE ME|TBD|PLACEHOLDER)\b",t,re.I):errors.append(f"{ident}: placeholder")
+        # "todo" is ordinary Spanish and Portuguese vocabulary. Only treat
+        # uppercase TODO as a marker when standalone or explicitly annotated.
+        if (re.search(r"\b(?:TRANSLATE ME|TBD|PLACEHOLDER)\b",t,re.I)
+                or re.search(r"\bTODO\s*:",t)
+                or t.strip()=="TODO"):
+            errors.append(f"{ident}: placeholder")
     return errors
 
 def format_request(source,locale,audience,region):

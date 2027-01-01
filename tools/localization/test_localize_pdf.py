@@ -111,4 +111,11 @@ class LocalizationTests(unittest.TestCase):
             render(self.source,e,out,self.regular,self.bold)
         self.assertFalse(out.exists())
         self.assertEqual([x.name for x in self.root.iterdir()],['source.pdf'])
+    def test_natural_todo_not_placeholder(self):
+        for locale,text in [('pt-BR','Leia todo o livro.'),('es-419','Lee todo el libro.'),('pt-BR','TODO O LIVRO')]:
+            e=copy.deepcopy(self.edition);e['locale']=locale;e['translations'][1]['text']=text
+            self.assertEqual(validate(self.manifest,e),[])
+        for text in ('TODO','TODO: tradução pendente','TODO Translate me','PLACEHOLDER','TBD'):
+            e=copy.deepcopy(self.edition);e['translations'][1]['text']=text
+            self.assertIn('placeholder',str(validate(self.manifest,e)))
 if __name__=='__main__':unittest.main()
