@@ -1,7 +1,8 @@
-import copy, tempfile, unittest, json
+import copy, tempfile, unittest, json, subprocess, sys, os
+from unittest.mock import patch
 from pathlib import Path
 import fitz
-from localize_pdf import extract, validate, render, format_request
+from localize_pdf import extract, validate, render, format_request, promote_staged
 
 class LocalizationTests(unittest.TestCase):
     def setUp(self):
@@ -118,4 +119,84 @@ class LocalizationTests(unittest.TestCase):
         for text in ('TODO','TODO: tradução pendente','TODO Translate me','PLACEHOLDER','TBD'):
             e=copy.deepcopy(self.edition);e['translations'][1]['text']=text
             self.assertIn('placeholder',str(validate(self.manifest,e)))
+    def cli(self,*args):
+        return subprocess.run([sys.executable,str(Path(__file__).with_name('localize_pdf.py')),*map(str,args)],capture_output=True,text=True)
+    def test_cli_alias_protection(self):
+        edition=self.root/'edition.json';edition.write_text(json.dumps(self.edition))
+        regular=self.root/'regular.ttf';regular.write_bytes(self.regular.read_bytes())
+        bold=self.root/'bold.ttf';bold.write_bytes(self.bold.read_bytes())
+        out=self.root/'out.pdf';out.write_bytes(b'old PDF')
+        audit=self.root/'audit.json';audit.write_bytes(b'old audit')
+        alias=self.root/'source-alias.pdf';os.link(self.source,alias)
+        sym=self.root/'edition-link';sym.symlink_to(edition)
+        paths=[self.source,edition,regular,bold,out,audit,alias,sym]
+        before={p:p.read_bytes() for p in paths}
+        for bad in [self.source,edition,regular,bold,out,alias,sym]:
+            r=self.cli('render',self.source,edition,out,'--regular',regular,'--bold',bold,'--audit',bad)
+            self.assertNotEqual(r.returncode,0,str(bad))
+            self.assertEqual({p:p.read_bytes() for p in paths},before)
+        for bad in [self.source,alias,regular,bold,sym]:
+            r=self.cli('render',self.source,edition,bad,'--regular',regular,'--bold',bold,'--audit',audit)
+            self.assertNotEqual(r.returncode,0,str(bad))
+            self.assertEqual({p:p.read_bytes() for p in paths},before)
+        for bad in [self.source,alias]:
+            r=self.cli('request',self.source,bad,'--locale','es-419','--audience','families','--region','US')
+            self.assertNotEqual(r.returncode,0)
+            self.assertEqual({p:p.read_bytes() for p in paths},before)
+    def test_audit_stage_failure_preserves_last_good(self):
+        edition=self.root/'edition.json';edition.write_text(json.dumps(self.edition))
+        out=self.root/'out.pdf';out.write_bytes(b'old PDF')
+        audit=self.root/'missing'/'audit.json'
+        result=self.cli('render',self.source,edition,out,'--regular',self.regular,'--bold',self.bold,'--audit',audit)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(out.read_bytes(),b'old PDF')
+    def test_numeric_symbols(self):
+        s=copy.deepcopy(self.manifest);e=copy.deepcopy(self.edition)
+        for src,dst in [('－5','5'),('5%','5'),('1/2','1:2'),('½','1:2'),('5‰','5%')]:
+            s['segments'][0]['text']=src;e['translations'][0]['text']=dst
+            self.assertTrue(validate(s,e),(src,dst))
+        for src,dst in [('－5','−5'),('5%','5 %'),('1/2','1⁄2'),('½','1/2')]:
+            s['segments'][0]['text']=src;e['translations'][0]['text']=dst
+            self.assertEqual(validate(s,e),[],(src,dst))
+
+    def test_promotion_rollback(self):
+        output=self.root/'old.pdf';output.write_bytes(b'prior PDF')
+        audit=self.root/'audit.json';audit.write_bytes(b'prior audit')
+        nextpdf=self.root/'candidate.pdf';nextpdf.write_bytes(b'candidate PDF')
+        nextaudit=self.root/'candidate.json';nextaudit.write_bytes(b'candidate audit')
+        before=set(self.root.iterdir())
+        real_replace=os.replace
+        def rejecting_replace(src,dst):
+            if Path(dst)==audit:
+                raise OSError('simulated second promotion failure')
+            return real_replace(src,dst)
+        with patch('localize_pdf.os.replace',side_effect=rejecting_replace):
+            with self.assertRaisesRegex(OSError,'simulated'):
+                promote_staged([self.source],[(nextpdf,output),(nextaudit,audit)])
+        self.assertEqual(output.read_bytes(),b'prior PDF')
+        self.assertEqual(audit.read_bytes(),b'prior audit')
+        self.assertEqual(set(self.root.iterdir()),before-{nextpdf})
+    def test_cli_output_hardlink_and_symlink_alias(self):
+        edition=self.root/'edition.json';edition.write_text(json.dumps(self.edition))
+        output=self.root/'edition.pdf';output.write_bytes(b'prior PDF')
+        audit=self.root/'audit.json';os.link(output,audit)
+        result=self.cli('render',self.source,edition,output,'--regular',self.regular,'--bold',self.bold,'--audit',audit)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(output.read_bytes(),b'prior PDF')
+        self.assertEqual(audit.read_bytes(),b'prior PDF')
+        audit.unlink();audit.symlink_to(self.root/'missing')
+        result=self.cli('render',self.source,edition,output,'--regular',self.regular,'--bold',self.bold,'--audit',audit)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(output.read_bytes(),b'prior PDF')
+        self.assertFalse((self.root/'missing').exists())
+    def test_cli_success_audit_matches(self):
+        edition=self.root/'edition.json';edition.write_text(json.dumps(self.edition))
+        output=self.root/'out.pdf';output.write_bytes(b'prior PDF')
+        audit=self.root/'audit.json';audit.write_bytes(b'prior audit')
+        result=self.cli('render',self.source,edition,output,'--regular',self.regular,'--bold',self.bold,'--audit',audit)
+        self.assertEqual(result.returncode,0,result.stderr)
+        import hashlib
+        self.assertEqual(json.loads(audit.read_text())['output_sha256'],hashlib.sha256(output.read_bytes()).hexdigest())
+        self.assertFalse(any(p.name.startswith('.localize-') for p in self.root.iterdir()))
+
 if __name__=='__main__':unittest.main()

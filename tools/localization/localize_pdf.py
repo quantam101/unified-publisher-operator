@@ -7,6 +7,7 @@ claims an incomplete or unreviewed translation is production-ready.
 from __future__ import annotations
 import argparse, collections, hashlib, json, math, os, re, tempfile, unicodedata
 from pathlib import Path
+from contextlib import ExitStack, contextmanager
 import fitz
 
 def sha(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -29,11 +30,31 @@ def numeric_tokens(t):
     # Normalize Unicode decimal digits and minus signs, never flatten separators.
     # A single separator followed by three digits may mean grouping OR decimal;
     # multiple separators and space grouping also require human review.
-    t = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else
-                "-" if c == "−" else c for c in t)
+    signs = str.maketrans("−－﹣＋﹢／⁄∕：％٪؉؊", "---++///:%%‰‱")
+    normalized=[]
+    for i,c in enumerate(t):
+        if c.isdecimal():
+            normalized.append(str(unicodedata.decimal(c)))
+        elif unicodedata.name(c,"").startswith("VULGAR FRACTION"):
+            if ((i and t[i-1].isdecimal()) or (i+1<len(t) and t[i+1].isdecimal())):
+                raise ValueError("ambiguous mixed fraction requires editorial review")
+            normalized.append(unicodedata.normalize("NFKC",c))
+        elif c.isnumeric() and not c.isalpha():
+            raise ValueError("unsupported numeric notation requires editorial review")
+        else:
+            normalized.append(c)
+    t = "".join(normalized).translate(signs)
     tokens = []
-    for match in re.finditer(r"[+\-]?\s*(?:[0-9]+(?:[.,\u066b\u066c\u00a0\u202f '][0-9]+)*|[.,\u066b][0-9]+)", t):
+    for match in re.finditer(r"[+\-]?\s*(?:[0-9]+(?:[.,\u066b\u066c\u00a0\u202f '][0-9]+)*|[.,\u066b][0-9]+)|[/:%‰‱]", t):
         token = match.group().strip()
+        if token in ("/",":","%","‰","‱"):
+            left=t[:match.start()].rstrip()
+            right=t[match.end():].lstrip()
+            before=bool(left and left[-1].isdigit())
+            after=bool(re.match(r"[+\-]?\s*[0-9]",right))
+            if (before and after if token in ("/",":") else before or after):
+                tokens.append(("operator",token))
+            continue
         sign = token[0] if token[0] in "+-" else ""
         body = token[len(sign):].lstrip()
         # ASCII spaces separating adjacent numbers are not interpreted as
@@ -87,18 +108,63 @@ def format_request(source,locale,audience,region):
           "A native or qualified reviewer must confirm meaning, fluency, register, context and all instructions before public distribution."],
         "segments":[{"id":s["id"],"page":s["page"],"text":s["text"]} for s in source["segments"]]}
 
-def render(path,edition,dest,regular,bold,*,min_ratio=.80):
-    dest = Path(dest)
-    if dest.resolve() == Path(path).resolve():
-        raise ValueError("output must not replace the canonical source")
-    fd, tmp = tempfile.mkstemp(prefix=".localize-", suffix=".pdf", dir=dest.parent)
+def guard_outputs(inputs, outputs):
+    """Reject output aliases before reading or staging any data."""
+    inputs=[Path(p) for p in inputs]
+    outputs=[Path(p) for p in outputs]
+    for index,out in enumerate(outputs):
+        if out.is_symlink() or (out.exists() and not out.is_file()):
+            raise ValueError(f"unsafe output path: {out}")
+        for other in inputs+outputs[:index]:
+            if (out.resolve()==other.resolve()
+                    or (out.exists() and other.exists() and out.samefile(other))):
+                raise ValueError(f"output aliases an input or another output: {out}")
+
+@contextmanager
+def stage_path(dest):
+    dest=Path(dest)
+    fd,tmp=tempfile.mkstemp(prefix=".localize-",suffix=dest.suffix,dir=dest.parent)
     os.close(fd)
     try:
-        audit = _render_candidate(path,edition,tmp,regular,bold,min_ratio=min_ratio)
-        os.replace(tmp,dest)
-        return audit
+        yield Path(tmp)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+def promote_staged(inputs, pairs):
+    """Stage all artifacts before promotion and roll back handled failures.
+    Each rename is atomic; there is no claim of multi-file crash atomicity.
+    """
+    guard_outputs(inputs,[dest for _,dest in pairs])
+    completed=[]
+    with ExitStack() as stack:
+        backups={}
+        for _,dest in pairs:
+            dest=Path(dest)
+            if dest.exists():
+                backup=stack.enter_context(stage_path(dest))
+                backup.unlink()
+                os.link(dest,backup)
+                backups[dest]=backup
+        try:
+            for candidate,dest in pairs:
+                dest=Path(dest)
+                os.replace(candidate,dest)
+                completed.append(dest)
+        except BaseException:
+            for dest in reversed(completed):
+                if dest in backups:
+                    os.replace(backups[dest],dest)
+                else:
+                    dest.unlink(missing_ok=True)
+            raise
+
+def render(path,edition,dest,regular,bold,*,min_ratio=.80):
+    inputs=[path,regular,bold]
+    guard_outputs(inputs,[dest])
+    with stage_path(dest) as tmp:
+        audit = _render_candidate(path,edition,tmp,regular,bold,min_ratio=min_ratio)
+        promote_staged(inputs,[(tmp,dest)])
+        return audit
 
 def _render_candidate(path,edition,dest,regular,bold,*,min_ratio=.80):
     source=extract(path); errors=validate(source,edition)
@@ -170,6 +236,17 @@ def main():
     x=sub.add_parser("request");x.add_argument("source");x.add_argument("output");x.add_argument("--locale",required=True);x.add_argument("--audience",required=True);x.add_argument("--region",required=True)
     x=sub.add_parser("render");x.add_argument("source");x.add_argument("edition");x.add_argument("output");x.add_argument("--regular",required=True);x.add_argument("--bold",required=True);x.add_argument("--audit",required=True)
     a=p.parse_args()
-    if a.cmd=="request":write(a.output,format_request(extract(a.source),a.locale,a.audience,a.region))
-    else:write(a.audit,render(a.source,json.loads(Path(a.edition).read_text(encoding="utf-8")),a.output,a.regular,a.bold))
+    if a.cmd=="request":
+        inputs=[a.source]
+        guard_outputs(inputs,[a.output])
+        with stage_path(a.output) as tmp:
+            write(tmp,format_request(extract(a.source),a.locale,a.audience,a.region))
+            promote_staged(inputs,[(tmp,a.output)])
+    else:
+        inputs=[a.source,a.edition,a.regular,a.bold]
+        guard_outputs(inputs,[a.output,a.audit])
+        with stage_path(a.output) as pdf, stage_path(a.audit) as audit_file:
+            audit=_render_candidate(a.source,json.loads(Path(a.edition).read_text(encoding="utf-8")),pdf,a.regular,a.bold)
+            write(audit_file,audit)
+            promote_staged(inputs,[(pdf,a.output),(audit_file,a.audit)])
 if __name__=="__main__":main()
