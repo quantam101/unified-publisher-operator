@@ -5,7 +5,7 @@ The renderer uses real font files and removes only source text. It never silentl
 claims an incomplete or unreviewed translation is production-ready.
 """
 from __future__ import annotations
-import argparse, collections, hashlib, json, re, unicodedata
+import argparse, collections, hashlib, json, math, os, re, tempfile, unicodedata
 from pathlib import Path
 import fitz
 
@@ -25,8 +25,29 @@ def extract(path):
         if not out: raise ValueError("source contains no selectable text; OCR and editorial review are required")
         return {"schema":1,"source_sha256":sha(path),"source_name":Path(path).name,"page_count":len(doc),"segments":out}
 
-def normalized_digits(t):
-    return [str(unicodedata.digit(x)) if x.isdecimal() else x for x in re.findall(r"\d",t)]
+def numeric_tokens(t):
+    # Normalize Unicode decimal digits and minus signs, never flatten separators.
+    # A single separator followed by three digits may mean grouping OR decimal;
+    # multiple separators and space grouping also require human review.
+    t = "".join(str(unicodedata.decimal(c)) if c.isdecimal() else
+                "-" if c == "−" else c for c in t)
+    tokens = []
+    for match in re.finditer(r"[+\-]?\s*(?:[0-9]+(?:[.,\u066b\u066c\u00a0\u202f '][0-9]+)*|[.,\u066b][0-9]+)", t):
+        token = match.group().strip()
+        sign = token[0] if token[0] in "+-" else ""
+        body = token[len(sign):].lstrip()
+        # ASCII spaces separating adjacent numbers are not interpreted as
+        # grouping; stop on any ambiguous numeric formatting instead.
+        parts = re.split(r"[.,\u066b\u066c\u00a0\u202f ']", body)
+        if parts[0] == "" and len(parts) == 2:
+            tokens.append((sign, "0", parts[1])); continue
+        if len(parts) == 1:
+            tokens.append((sign, body, None)); continue
+        if (len(parts) != 2 or not re.fullmatch(r"[0-9]+[.,\u066b][0-9]+", body)
+                or (len(parts[0]) <= 3 and len(parts[1]) == 3)):
+            raise ValueError("ambiguous numeric separator requires editorial review")
+        tokens.append((sign, parts[0], parts[1]))
+    return tokens
 
 def validate(source, edition):
     errors=[]
@@ -45,9 +66,11 @@ def validate(source, edition):
         if not isinstance(t,str) or not t.strip():errors.append(f"{ident}: empty translation");continue
         if any(ord(ch)<32 and ch not in "\n\t" for ch in t):errors.append(f"{ident}: forbidden control character")
         if ident in original:
-            # Digits are an inexpensive invariant; intentionally spelled-out numbers
-            # require explicit human semantic review (not automatic substitution).
-            if normalized_digits(original[ident])!=normalized_digits(t):errors.append(f"{ident}: numeric references changed")
+            try:
+                if numeric_tokens(original[ident]) != numeric_tokens(t):
+                    errors.append(f"{ident}: numeric references changed")
+            except ValueError as exc:
+                errors.append(f"{ident}: {exc}")
         if re.search(r"\b(?:TODO|TRANSLATE ME|TBD|PLACEHOLDER)\b",t,re.I):errors.append(f"{ident}: placeholder")
     return errors
 
@@ -60,6 +83,19 @@ def format_request(source,locale,audience,region):
         "segments":[{"id":s["id"],"page":s["page"],"text":s["text"]} for s in source["segments"]]}
 
 def render(path,edition,dest,regular,bold,*,min_ratio=.80):
+    dest = Path(dest)
+    if dest.resolve() == Path(path).resolve():
+        raise ValueError("output must not replace the canonical source")
+    fd, tmp = tempfile.mkstemp(prefix=".localize-", suffix=".pdf", dir=dest.parent)
+    os.close(fd)
+    try:
+        audit = _render_candidate(path,edition,tmp,regular,bold,min_ratio=min_ratio)
+        os.replace(tmp,dest)
+        return audit
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+def _render_candidate(path,edition,dest,regular,bold,*,min_ratio=.80):
     source=extract(path); errors=validate(source,edition)
     if errors:raise ValueError("; ".join(errors))
     rows={x["id"]:x for x in edition["translations"]}; bypage=collections.defaultdict(list)
@@ -73,12 +109,14 @@ def render(path,edition,dest,regular,bold,*,min_ratio=.80):
                 # Transparent redactions: remove text only, not maze paths or images.
                 page.add_redact_annot(fitz.Rect(s["bbox"]),fill=False,cross_out=False)
             page.apply_redactions(images=0,graphics=0,text=0)
+            occupied=[]
+            planned=[]
             for s in segments:
                 r=rows[s["id"]];t=r["text"]; x0,y0,x1,y1=s["bbox"]; cx=r.get("center_x",(x0+x1)/2); width=page.rect.width
                 original=s["size"]; baseline=s["origin"][1]
                 # Optional editor-controlled geometry, restricted to the original page.
                 limit=float(r.get("max_width",min(x1-x0+48,2*min(cx-28,width-cx-28))))
-                if limit<=0 or limit>width or not 0<cx<width:raise ValueError(f"{s['id']}: invalid text frame")
+                if not math.isfinite(limit) or not math.isfinite(cx) or limit<=0 or limit>width or not 0<cx<width:raise ValueError(f"{s['id']}: invalid text frame")
                 font=fonts["bold" in s["font"].lower()]; lines=t.split("\n")
                 # Direct text insertion is intentionally fail-closed for shaping-dependent
                 # scripts; the localized edition must use a tested complex-script renderer.
@@ -96,9 +134,17 @@ def render(path,edition,dest,regular,bold,*,min_ratio=.80):
                     length=font.text_length(line,fontsize=size)
                     y=baseline+li*size*1.14+float(r.get("baseline_shift",0))
                     x=cx-length/2
-                    if x<1 or x+length>width-1 or y-size<0 or y+size*.4>page.rect.height:raise ValueError(f"{s['id']}: outside page")
-                    page.insert_text((x,y),line,fontname=name,fontsize=size,color=rgb,overlay=True)
+                    if not math.isfinite(y) or x<1 or x+length>width-1 or y-size*font.ascender<0 or y-size*font.descender>page.rect.height:raise ValueError(f"{s['id']}: outside page")
+                    if line.strip():
+                        bounds=fitz.Rect(x,y-size*font.ascender,x+length,y-size*font.descender)
+                        for previous_id,previous in occupied:
+                            if previous_id!=s["id"] and bounds.intersects(previous):
+                                raise ValueError(f"{s['id']}: text collision with {previous_id}")
+                        occupied.append((s["id"],bounds))
+                        planned.append(((x,y),line,name,size,rgb))
                 audit.append({"id":s["id"],"page":pi+1,"original":s["text"],"translated":t,"original_size":original,"rendered_size":round(size,3),"lines":len(lines)})
+            for position,line,name,size,rgb in planned:
+                page.insert_text(position,line,fontname=name,fontsize=size,color=rgb,overlay=True)
         meta=doc.metadata;meta["title"]=edition.get("title",meta.get("title",""));meta["subject"]="Localized edition • "+edition["locale"];doc.set_metadata(meta)
         doc.xref_set_key(doc.pdf_catalog(),"Lang",fitz.get_pdf_str(edition["locale"]))
         doc.save(dest,garbage=4,deflate=True)
